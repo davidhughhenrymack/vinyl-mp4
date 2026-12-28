@@ -52,14 +52,14 @@ def load_audio(path: str) -> tuple[np.ndarray, int]:
     return samples, audio.frame_rate
 
 
-def get_metadata(path: str) -> dict[str, str]:
+def get_metadata(path: str, *, fallback_title: str = "2026") -> dict[str, str]:
     """Extract title and artist from audio file metadata.
 
     Args:
         path: Path to the audio file (MP3 or WAV).
 
     Returns:
-        Dict with 'title' and 'artist' keys. Missing title returns "CRATE1 2025", missing artist returns "DMACK".
+        Dict with 'title' and 'artist' keys. Missing title returns fallback_title, missing artist returns "DMACK".
         WAV files typically have no metadata so will use defaults.
 
     Raises:
@@ -68,7 +68,7 @@ def get_metadata(path: str) -> dict[str, str]:
     if not Path(path).exists():
         raise FileNotFoundError(f"Audio file not found: {path}")
 
-    result = {"title": "2026", "artist": "DMACK"}
+    result = {"title": fallback_title, "artist": "DMACK"}
 
     try:
         audio = ID3(path)

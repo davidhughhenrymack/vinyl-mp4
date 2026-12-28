@@ -20,6 +20,8 @@ VINYL_FRAGMENT_SHADER = """
 uniform float u_time;
 uniform vec2 u_resolution;
 uniform sampler2D u_label_texture;
+uniform sampler2D u_photo;
+uniform bool u_use_photo;
 uniform float u_vinyl_scale;      // Scale multiplier (1.0 to 2.0)
 uniform float u_vinyl_offset_x;   // Horizontal offset (-1.0 to 1.0, in vinyl radii)
 
@@ -131,8 +133,8 @@ float paperTexture(vec2 uv, float time) {
 void main() {
     // Compute scaled radii
     float VINYL_RADIUS = BASE_VINYL_RADIUS * u_vinyl_scale;
-    float LABEL_RADIUS = VINYL_RADIUS * LABEL_RATIO;
-    float HOLE_RADIUS = VINYL_RADIUS * HOLE_RATIO;
+    float LABEL_RADIUS = VINYL_RADIUS * (u_use_photo ? .348 : LABEL_RATIO);
+    float HOLE_RADIUS = VINYL_RADIUS * (u_use_photo ? .026 : HOLE_RATIO);
     
     // Center the coordinates with horizontal offset
     // Offset is in vinyl radii units, mapped to screen space
@@ -172,6 +174,17 @@ void main() {
     vec2 label_uv = (rotated_uv / LABEL_RADIUS) * 0.5 + 0.5;
     vec4 label_color = texture(u_label_texture, label_uv);
     
+    if (u_use_photo) {
+        // Project the LP ellipse into a circle. Reflections stay in world space.
+        vec2 surface = vec2(.4985,.497) + uv / VINYL_RADIUS * vec2(.418,.428);
+        // The photographed spindle sits slightly left of the outer ellipse.
+        surface += vec2(-.015,-.001) * (1.-smoothstep(.35,1.,dist/VINYL_RADIUS));
+        vec3 lp = texture(u_photo, surface).rgb;
+        vec3 color = mix(lp, label_color.rgb, labelMask);
+        fragColor = vec4(color, vinylMask * holeMask);
+        return;
+    }
+
     // Add paper texture and grain to label
     float paper = paperTexture(label_uv, u_time);
     label_color.rgb += paper;

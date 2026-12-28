@@ -58,6 +58,7 @@ class VideoEncoder:
         fps: int,
         duration_limit: Optional[float] = None,
         start_offset: Optional[float] = None,
+        release: bool = False,
     ):
         """Initialize the encoder and start FFmpeg process.
 
@@ -67,6 +68,7 @@ class VideoEncoder:
             width: Video frame width in pixels.
             height: Video frame height in pixels.
             fps: Video frames per second.
+            release: Use the DSNK release encoding settings.
             duration_limit: Optional limit on output duration in seconds.
             start_offset: Optional start position in seconds to seek into audio.
 
@@ -107,7 +109,7 @@ class VideoEncoder:
         # Add audio input with optional seek
         if start_offset is not None and start_offset > 0:
             cmd.extend(["-ss", str(start_offset)])
-        cmd.extend(["-i", audio_path])
+        cmd.extend(["-i", audio_path, "-map", "0:v:0", "-map", "1:a:0"])
 
         # Add duration limit if specified
         if duration_limit is not None:
@@ -115,20 +117,19 @@ class VideoEncoder:
 
         cmd.extend(
             [
-                # Video codec settings - ultrafast for maximum throughput
-                "-c:v",
-                "libx264",
-                "-preset",
-                "ultrafast",
-                "-crf",
-                "18",
+                "-c:v", "libx264",
+                "-preset", "veryfast" if release else "ultrafast",
+                # Match the 1080p releases. Keep constant quality at other sizes.
+                *(["-b:v", "26M"] if release and (width, height) == (1920, 1080)
+                  else ["-crf", "18"]),
                 "-pix_fmt",
                 "yuv420p",
                 # Audio codec settings
                 "-c:a",
                 "aac",
                 "-b:a",
-                "192k",
+                "320k" if release else "192k",
+                "-movflags", "+faststart",
                 # Use shortest stream (in case of length mismatch)
                 "-shortest",
                 # Output

@@ -73,6 +73,8 @@ class TestCLIIntegration:
         )
 
         assert result.returncode == 0, f"CLI failed: {result.stderr}"
+        assert "Using shader: DSNK" in result.stdout
+        assert "Track name: Test Song" in result.stdout
         assert output_path.exists()
         assert output_path.stat().st_size > 0
 
@@ -126,8 +128,6 @@ class TestCLIIntegration:
                 "320",
                 "--height",
                 "240",
-                "--fps",
-                "10",
             ],
             capture_output=True,
             text=True,
@@ -137,9 +137,16 @@ class TestCLIIntegration:
 
         assert result.returncode == 0, f"CLI failed: {result.stderr}"
 
+        assert "Using shader: DSNK" in result.stdout
+        assert "Track name: test_song" in result.stdout
         # Output should be test_song.mp4
         expected_output = tmp_path / "test_song.mp4"
         assert expected_output.exists()
+        rate = subprocess.check_output([
+            "ffprobe", "-v", "error", "-select_streams", "v:0",
+            "-show_entries", "stream=r_frame_rate", "-of", "csv=p=0", str(expected_output),
+        ], text=True)
+        assert rate.strip() == "30/1"
 
 
 class TestCLIOutputValidation:
@@ -279,3 +286,16 @@ class TestTonight:
         assert result.returncode == 0, f"CLI failed: {result.stderr}"
         assert output_path.exists()
         assert output_path.stat().st_size > 0
+
+
+@pytest.mark.parametrize("shader", ["auto", "terrain"])
+def test_classic_shader_preview(sample_mp3, tmp_path, shader):
+    output = tmp_path / "preview.png"
+    result = subprocess.run(
+        [sys.executable, "-m", "vinyl_mp4", str(sample_mp3),
+         "--frame", "0.5", "--shader", shader, "--480p", "-o", str(output)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "Using shader: DSNK" not in result.stdout
+    assert output.is_file()

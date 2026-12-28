@@ -25,6 +25,7 @@ def _write_test_als(path: Path) -> None:
     <Tracks>
       <MidiTrack Id="1">
         <Name><EffectiveName Value="Lead" /></Name>
+        <DeviceChain><Mixer><Volume><Manual Value="0.8" /></Volume></Mixer></DeviceChain>
         <MidiClip Id="10" Time="0">
           <KeyTracks>
             <KeyTrack Id="11">
@@ -38,6 +39,7 @@ def _write_test_als(path: Path) -> None:
       </MidiTrack>
       <MidiTrack Id="2">
         <Name><EffectiveName Value="Bass" /></Name>
+        <DeviceChain><Mixer><Volume><Manual Value="0.6" /></Volume></Mixer></DeviceChain>
         <MidiClip Id="20" Time="0">
           <KeyTracks>
             <KeyTrack Id="21">
@@ -66,6 +68,7 @@ def test_load_ableton_signals_extracts_signed_tracks(tmp_path: Path):
 
     assert signals.track_signals.shape == (30, 2)
     assert signals.track_names == ["Lead", "Bass"]
+    assert signals.track_volumes == [0.8, 0.6]
     assert signals.note_count == 2
     assert np.any(signals.track_signals[:, 0] > 0.0)  # melody positive
     assert np.any(signals.track_signals[:, 1] < 0.0)  # bass negative
@@ -81,14 +84,15 @@ def test_load_ableton_signals_requires_notes(tmp_path: Path):
 <Ableton>
   <LiveSet>
     <MainTrack><DeviceChain><Mixer><Tempo><Manual Value="120" /></Tempo></Mixer></DeviceChain></MainTrack>
-    <Tracks><MidiTrack Id="1"><Name><EffectiveName Value="Empty" /></Name></MidiTrack></Tracks>
+    <Tracks><MidiTrack Id="1"><Name><EffectiveName Value="Empty" /></Name>
+        <DeviceChain><Mixer><Volume><Manual Value="1.0" /></Volume></Mixer></DeviceChain></MidiTrack></Tracks>
   </LiveSet>
 </Ableton>
 """
     als_path = tmp_path / "empty.als"
     als_path.write_bytes(gzip.compress(empty_xml.encode("utf-8")))
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="no MIDI note events"):
         load_ableton_signals(str(als_path), fps=10, num_frames=20)
 
 

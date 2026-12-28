@@ -1,12 +1,14 @@
 # Vinyl MP4
 
-Convert audio files to MP4 videos with audio-reactive vinyl visualization.
+Run `uv run vinyl-mp4 "My Track.mp3"` to create `My Track.mp4` beside it.
+The default DSNK treatment combines audio-reactive VHS glitches, a spinning
+photographic LP with a hot-pink label, and Y2K GIFs timed to four-bar phrases.
+The label uses the MP3 title tag, falling back to the filename without the
+extension. Use `--name` to override it.
 
-Generates a video with:
-- **Audio-reactive background shaders** - Multiple shader options (FBM Warp, Melted Sphere, Retro Terrain, Aurora Wave) that react to bass, mids, and treble
-- **Spinning vinyl record** - 33 RPM rotation with realistic grooves, film grain, and a vintage-style label
-- **Custom label design** - Shows artist, title, track name as curved text around the rim, and "DM" logo
-- **Unique colors per file** - Each input file gets a unique color palette based on its filename hash
+The full-length output is 1920×1080 at 30 fps with H.264 video (26 Mbps target)
+and AAC audio (320 kbps target). An existing output at the same path is replaced
+after a successful render. Use `-o` to choose a different destination.
 
 ## Requirements
 
@@ -36,7 +38,7 @@ Download from [ffmpeg.org](https://ffmpeg.org/download.html) and add to PATH.
 Using [uv](https://docs.astral.sh/uv/) (recommended):
 
 ```bash
-git clone https://github.com/yourusername/vinyl-mp4.git
+git clone https://github.com/davidhughhenrymack/vinyl-mp4.git
 cd vinyl-mp4
 uv sync
 ```
@@ -55,6 +57,9 @@ uv run vinyl-mp4 song.mp3
 
 # Render 20 seconds at 480p with a specific shader
 uv run vinyl-mp4 song.flac --limit 20 --480p --shader terrain
+
+# Override the printed title
+uv run vinyl-mp4 song.mp3 --name "Track Title"
 
 # Preview a single frame at the 10-second mark
 uv run vinyl-mp4 song.mp3 --frame 10
@@ -85,11 +90,11 @@ Or pass `--width` and `--height` directly to override presets.
 | Option | Description |
 |--------|-------------|
 | `-o, --output PATH` | Output file path (MP4 for video, PNG for `--frame`) |
-| `--fps INT` | Frames per second (default: 60) |
+| `--fps INT` | Frames per second (default: 30) |
 | `--limit SECONDS` | Render only the first N seconds |
 | `--start SECONDS` | Start from N seconds into the audio |
-| `--name TEXT` | Track name on the vinyl label (default: filename) |
-| `--rim-text TEXT` | Text around the vinyl rim (default: title from metadata) |
+| `--name TEXT` | Override the track name on the vinyl label |
+| `--rim-text TEXT` | Rim text for classic vinyl designs |
 | `--frame SECONDS` | Render a single frame to PNG instead of video |
 | `--shader NAME` | Background shader (see below) |
 | `--color NAME` | Base color: red, orange, yellow, lime, green, teal, cyan, sky, blue, indigo, purple, violet, magenta, pink |
@@ -100,17 +105,18 @@ Or pass `--width` and `--height` directly to override presets.
 
 | Name | CLI flag | Description |
 |------|----------|-------------|
+| DSNK (default) | `--shader dsnk` | Tape feedback, Y2K GIFs and photographic vinyl |
 | FBM Warp | `--shader fbm` | Flowing fractal Brownian motion patterns |
 | Melted Sphere | `--shader melted` | Raymarched iridescent blob |
 | Retro Terrain | `--shader terrain` | Wireframe terrain with perspective projection |
 | Aurora Wave | `--shader aurora` | Undulating aurora borealis waves |
 
-By default a shader is auto-selected based on the filename hash.
+Use `--shader auto --fps 60` for the original filename-based shader selection and frame rate.
 
 ### Examples
 
 ```bash
-# Basic conversion (auto shader, auto color, 1080p)
+# Basic conversion (DSNK, 1080p, 30 fps)
 uv run vinyl-mp4 song.mp3
 
 # Custom output path
@@ -144,12 +150,32 @@ uv run vinyl-mp4 song.mp3 --fps 24
    - **Low** (<250 Hz) - Bass and kick drums
    - **Mid** (250-4000 Hz) - Vocals, instruments
    - **High** (>4000 Hz) - Hi-hats, cymbals, brightness
-2. **Color Selection** - Hashes the filename to determine a unique hue offset
-3. **Rendering** - Uses headless OpenGL (ModernGL) to render each frame:
-   - **Background**: Audio-reactive shader (bass controls amplitude/scale, mids affect brightness, treble drives shape/warp)
-   - **Vinyl**: Spinning 33 RPM record with procedural grooves and animated film grain
-   - **Label**: Vintage-style design with curved track name, artist/title, and logo
-4. **Encoding** - Streams raw RGBA frames to FFmpeg for H.264 encoding, muxed with original audio
+2. **Beat detection** estimates the phrase grid for DSNK. Other shaders can use filename-derived colors.
+3. **Rendering** uses ModernGL to composite the background, animated stickers and record.
+4. **Encoding** streams frames to FFmpeg, selecting the source audio even if the MP3 has embedded cover art.
+
+### DSNK Wall
+
+The DSNK shader plays the 24 animated GIFs from the DJ wall behind the record.
+The title and `--gif-seed` (default 6) determine the shuffled order, sizes
+and positions. The detector estimates a steady tempo (85–180 BPM) from
+the full recording, then uses bass accents and changes in the spectrum
+to estimate downbeats and phrase alignment in 4/4. The opening phrase is
+clear. GIFs alternate one phrase on, one off. Set `--phrase-bars 8` for
+32-beat phrases (default 4 bars, 16 beats). The grid continues across
+breaks and stays anchored with `--start` and `--limit`. Tracks with tempo
+changes can drift. Without a reliable pulse, stickers are skipped.
+Use `--no-gifs` to keep just the audio-reactive tape effect. Sources are in
+`src/vinyl_mp4/gifs/SOURCES.md`.
+
+### Release-specific reels
+
+The captioned, 32-beat promo edits are separate from full-track rendering.
+For the original two releases, run `uv run python scripts/dsnk_reels.py 1 --audio song.mp3`
+(or use `2` for the second release) from the project root. This requires the
+original matching `promo/DSNK001-Vertical.mp4` or `promo/DSNK002-Vertical.mp4`,
+the landscape render (override with `--video`), and Montserrat Bold and BlackItalic
+in `~/Library/Fonts`. Use `--proof` for stills. The source media are not in Git.
 
 ## Development
 

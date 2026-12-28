@@ -91,10 +91,15 @@ from .aurora_wave import AuroraWaveShader  # noqa: E402, F401
 from .retro_terrain import RetroTerrainShader  # noqa: E402, F401
 from .micro_shapes_overlay import MicroShapesOverlayShader  # noqa: E402, F401
 
+AUTO_SHADERS = tuple(SHADER_REGISTRY)
+from .dsnk import DsnkShader  # noqa: E402, F401
+
 # Import vinyl shader constants
 from .vinyl import VINYL_VERTEX_SHADER, VINYL_FRAGMENT_SHADER  # noqa: E402, F401
 
 __all__ = [
+    "DsnkShader",
+    "AUTO_SHADERS",
     "BaseShader",
     "ShaderPass",
     "SHADER_REGISTRY",

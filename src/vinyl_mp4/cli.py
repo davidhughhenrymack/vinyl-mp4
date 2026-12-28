@@ -28,13 +28,16 @@ from vinyl_mp4.ableton_ingestion import (
     analyze_als_audio_alignment,
 )
 from vinyl_mp4.encoder import VideoEncoder, check_ffmpeg, FFmpegNotFoundError
-from vinyl_mp4.renderer import VinylRenderer, create_label_texture
+from vinyl_mp4.renderer import VinylRenderer
+from vinyl_mp4.wall import Wall
+from vinyl_mp4.beats import detect_grid
 from vinyl_mp4.shaders import (
-    get_num_shaders,
     get_shader_by_name,
     get_shader_names,
     get_color_names,
     get_hue_from_color,
+    DsnkShader,
+    AUTO_SHADERS,
     SHADER_REGISTRY,
 )
 
@@ -47,6 +50,25 @@ def _print_als_track_summary(als_signals) -> None:
         als_signals.track_note_counts,
     ):
         print(f"    - {name}: volume={volume:.3f}, notes={note_count}")
+
+
+def configure_wall(renderer, args, samples, rate, low, title, offset):
+    if not isinstance(renderer.bg_shader, DsnkShader):
+        return
+    boundaries = []
+    if not args.no_gifs:
+        grid = detect_grid(samples, rate, args.phrase_bars)
+        if grid is None:
+            print("  No steady beat detected; skipping GIFs.")
+        else:
+            duration = len(samples)/rate
+            boundaries = list(grid.boundaries(duration, args.phrase_bars))
+            if boundaries and len(boundaries) % 2 == 0:
+                boundaries.append(duration)  # Last phrase ends at EOF.
+            print(f"  {grid.bpm:.2f} BPM, 4/4, {args.phrase_bars} bars per phrase,"
+                  f" first phrase at {grid.origin:.3f}s")
+    renderer.wall = Wall(low, args.fps, args.width/args.height,
+                         title + str(args.gif_seed), offset, boundaries)
 
 
 def render_single_frame(args, input_path: Path) -> int:
@@ -82,10 +104,10 @@ def render_single_frame(args, input_path: Path) -> int:
         return 1
 
     # Get metadata
-    metadata = get_metadata(str(input_path))
+    metadata = get_metadata(str(input_path), fallback_title=input_path.stem)
     title = metadata["title"]
     artist = metadata["artist"]
-    track_name = args.name if args.name else input_path.stem
+    track_name = args.name or (title.strip() if args.shader == "dsnk" else "") or input_path.stem
 
     print(f"  Title: {title}")
     print(f"  Artist: {artist}")
@@ -150,7 +172,7 @@ def render_single_frame(args, input_path: Path) -> int:
         print(f"  Hue offset: {hue_offset:.3f}")
 
     # Get shader (from --shader or hash of filename)
-    if args.shader:
+    if args.shader != "auto":
         try:
             shader_class = get_shader_by_name(args.shader)
             shader_index = SHADER_REGISTRY.index(shader_class)
@@ -159,7 +181,7 @@ def render_single_frame(args, input_path: Path) -> int:
             print(f"Error: {e}", file=sys.stderr)
             return 1
     else:
-        shader_index = get_shader_index(input_path.name, get_num_shaders())
+        shader_index = get_shader_index(input_path.name, len(AUTO_SHADERS))
         print(f"  Shader index: {shader_index}")
 
     # Get vinyl scale and position from filename hash
@@ -183,14 +205,14 @@ def render_single_frame(args, input_path: Path) -> int:
         line_rgb=getattr(args, "line_rgb", None),
     )
     print(f"  Using shader: {renderer.bg_shader.name}")
+    configure_wall(renderer, args, samples, sample_rate, energy.low, track_name, 0.)
 
     # Create and set label texture
     if not args.no_vinyl:
         # Track name shown in bold center, rim text on the rim
         rim_text = args.rim_text if args.rim_text else title
         print(f"  Rim text: {rim_text}")
-        label_img = create_label_texture(track_name, artist, track_name=rim_text)
-        renderer.set_label_texture(label_img)
+        renderer.set_track_label(track_name, artist, rim_text)
 
     # Set progress for line reveal (single frame uses position within duration)
     renderer.bg_shader.progress = frame_time / duration if duration > 0 else 1.0
@@ -297,8 +319,8 @@ def main() -> int:
     parser.add_argument(
         "--fps",
         type=int,
-        default=60,
-        help="Output video frame rate (default: 60)",
+        default=30,
+        help="Output video frame rate (default: 30)",
     )
     parser.add_argument(
         "--limit",
@@ -316,7 +338,7 @@ def main() -> int:
         "--name",
         type=str,
         default=None,
-        help="Track name to display on vinyl (default: filename without extension)",
+        help="Vinyl label (DSNK uses the audio title or filename by default)",
     )
     parser.add_argument(
         "--frame",
@@ -324,11 +346,17 @@ def main() -> int:
         default=None,
         help="Render a single frame at this time (seconds) to PNG instead of video",
     )
+    parser.add_argument("--phrase-bars", type=int, choices=(1, 2, 4, 8, 16), default=4,
+                        help="Bars per 4/4 DSNK GIF phrase (default: 4)")
+    parser.add_argument("--gif-seed", type=int, default=6,
+                        help="Shuffle the DSNK Wall sticker sequence")
+    parser.add_argument("--no-gifs", action="store_true",
+                        help="Disable DSNK Wall stickers but keep kick response")
     parser.add_argument(
         "--shader",
-        type=str,
-        default=None,
-        help=f"Background shader to use (available: {', '.join(get_shader_names())})",
+        type=str.lower,
+        default="dsnk",
+        help=f"Background shader (default: dsnk; auto for filename selection; available: {', '.join(get_shader_names())})",
     )
     parser.add_argument(
         "--color",
@@ -477,6 +505,7 @@ def main() -> int:
         print(f"  Full duration: {full_duration:.2f}s")
         print(f"  Sample rate: {sample_rate}Hz")
 
+        full_samples = samples  # Anchor previews and --start to the original timeline.
         # Apply start offset if specified
         start_offset = 0.0
         if args.start is not None and args.start > 0:
@@ -496,14 +525,14 @@ def main() -> int:
             duration = full_duration
 
         # Get metadata
-        metadata = get_metadata(str(input_path))
+        metadata = get_metadata(str(input_path), fallback_title=input_path.stem)
         title = metadata["title"]
         artist = metadata["artist"]
         print(f"  Title: {title}")
         print(f"  Artist: {artist}")
 
         # Determine track name for display
-        track_name = args.name if args.name else input_path.stem
+        track_name = args.name or (title.strip() if args.shader == "dsnk" else "") or input_path.stem
         print(f"  Track name: {track_name}")
 
         # Compute visualization energy
@@ -559,7 +588,7 @@ def main() -> int:
             print(f"  Hue offset: {hue_offset:.3f}")
 
         # Get shader (from --shader or hash of filename)
-        if args.shader:
+        if args.shader != "auto":
             try:
                 shader_class = get_shader_by_name(args.shader)
                 shader_index = SHADER_REGISTRY.index(shader_class)
@@ -568,7 +597,7 @@ def main() -> int:
                 print(f"Error: {e}", file=sys.stderr)
                 return 1
         else:
-            shader_index = get_shader_index(input_path.name, get_num_shaders())
+            shader_index = get_shader_index(input_path.name, len(AUTO_SHADERS))
             print(f"  Shader index: {shader_index}")
 
         # Get vinyl scale and position from filename hash
@@ -592,13 +621,13 @@ def main() -> int:
             line_rgb=getattr(args, "line_rgb", None),
         )
         print(f"  Using shader: {renderer.bg_shader.name}")
+        configure_wall(renderer, args, full_samples, sample_rate, energy.low, track_name, start_offset)
 
         # Create and set label texture with track name in bold center, rim text on rim
         if not args.no_vinyl:
             rim_text = args.rim_text if args.rim_text else title
             print(f"  Rim text: {rim_text}")
-            label_img = create_label_texture(track_name, artist, track_name=rim_text)
-            renderer.set_label_texture(label_img)
+            renderer.set_track_label(track_name, artist, rim_text)
 
         # Initialize encoder
         print("Starting video encoder...")
@@ -619,13 +648,14 @@ def main() -> int:
             width=args.width,
             height=args.height,
             fps=args.fps,
+            release=isinstance(renderer.bg_shader, DsnkShader),
             duration_limit=args.limit,
             start_offset=start_offset if start_offset > 0 else None,
         )
 
         # Randomize shader time start so videos don't all begin on the same frame.
         # This offsets the visual animation timeline only; audio energy indexing is unchanged.
-        time_offset = random.uniform(0.0, 10_000.0)
+        time_offset = start_offset if renderer.bg_shader.needs_previous_frame else random.uniform(0.0, 10_000.0)
 
         # Render frames with progress bar
         with tqdm(

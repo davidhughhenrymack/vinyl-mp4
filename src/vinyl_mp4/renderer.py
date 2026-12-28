@@ -1,11 +1,13 @@
 """OpenGL headless renderer for vinyl visualization."""
 
 import math
+from pathlib import Path
 import numpy as np
 import moderngl
 from PIL import Image, ImageDraw, ImageFont
 
 from vinyl_mp4.shaders import (
+    DsnkShader,
     VINYL_VERTEX_SHADER,
     VINYL_FRAGMENT_SHADER,
     get_shader_class,
@@ -15,33 +17,33 @@ from vinyl_mp4.shaders import (
 
 # Font paths to try (in order of preference)
 FONT_PATHS_BOLD = [
-    "/Users/dmackparty/Library/Fonts/BebasNeue-Bold.otf",
-    "/Users/dmackparty/Library/Fonts/BebasNeue-Regular.otf",
-    "/Users/dmackparty/Library/Fonts/Montserrat-Bold.ttf",
-    "/Users/dmackparty/Library/Fonts/Roboto-Bold.ttf",
+    "~/Library/Fonts/BebasNeue-Bold.otf",
+    "~/Library/Fonts/BebasNeue-Regular.otf",
+    "~/Library/Fonts/Montserrat-Bold.ttf",
+    "~/Library/Fonts/Roboto-Bold.ttf",
     "/System/Library/Fonts/Helvetica.ttc",
 ]
 
 FONT_PATHS_REGULAR = [
-    "/Users/dmackparty/Library/Fonts/BebasNeue-Regular.otf",
-    "/Users/dmackparty/Library/Fonts/Montserrat-Regular.ttf",
-    "/Users/dmackparty/Library/Fonts/Roboto-Regular.ttf",
+    "~/Library/Fonts/BebasNeue-Regular.otf",
+    "~/Library/Fonts/Montserrat-Regular.ttf",
+    "~/Library/Fonts/Roboto-Regular.ttf",
     "/System/Library/Fonts/Helvetica.ttc",
 ]
 
 FONT_PATHS_LIGHT = [
-    "/Users/dmackparty/Library/Fonts/BebasNeue-Light.otf",
-    "/Users/dmackparty/Library/Fonts/Montserrat-Light.ttf",
-    "/Users/dmackparty/Library/Fonts/Roboto-Light.ttf",
+    "~/Library/Fonts/BebasNeue-Light.otf",
+    "~/Library/Fonts/Montserrat-Light.ttf",
+    "~/Library/Fonts/Roboto-Light.ttf",
     "/System/Library/Fonts/Helvetica.ttc",
 ]
 
 # Elegant fonts for curved rim text
 FONT_PATHS_RIM = [
-    "/Users/dmackparty/Library/Fonts/Raleway-Medium.ttf",
-    "/Users/dmackparty/Library/Fonts/Cabin-Medium.ttf",
-    "/Users/dmackparty/Library/Fonts/Lato-Regular.ttf",
-    "/Users/dmackparty/Library/Fonts/Montserrat-Medium.ttf",
+    "~/Library/Fonts/Raleway-Medium.ttf",
+    "~/Library/Fonts/Cabin-Medium.ttf",
+    "~/Library/Fonts/Lato-Regular.ttf",
+    "~/Library/Fonts/Montserrat-Medium.ttf",
     "/System/Library/Fonts/Helvetica.ttc",
 ]
 
@@ -50,10 +52,10 @@ def _load_font(font_paths: list[str], size: int) -> ImageFont.FreeTypeFont:
     """Try to load a font from a list of paths."""
     for path in font_paths:
         try:
-            return ImageFont.truetype(path, size)
+            return ImageFont.truetype(str(Path(path).expanduser()), size)
         except (OSError, IOError):
             continue
-    return ImageFont.load_default()
+    return ImageFont.load_default(size=size)
 
 
 def _draw_curved_text(
@@ -65,6 +67,7 @@ def _draw_curved_text(
     fill: tuple[int, int, int, int],
     start_angle: float = 180,
     direction: int = 1,
+    outward: bool = False,
 ) -> None:
     """Draw text along a circular arc.
 
@@ -113,7 +116,7 @@ def _draw_curved_text(
 
         # Rotate character so its top points outward from the circle center
         # Text is drawn at bottom (90°) and flipped to top for OpenGL
-        rotation = 450 - current_angle  # (270 - current_angle + 180)
+        rotation = (270 if outward else 450) - current_angle
         char_img = char_img.rotate(rotation, expand=True, resample=Image.BICUBIC)
 
         # Paste at position (centered on the point)
@@ -379,6 +382,16 @@ class VinylRenderer:
         shader_class = get_shader_class(shader_index)
         self.bg_shader: BaseShader = shader_class()
 
+        self.lp_texture = None
+        if isinstance(self.bg_shader, DsnkShader):
+            self.vinyl_scale = 1.23
+            self.vinyl_offset_x = 0.0
+            with Image.open(self.bg_shader.photo) as photo:
+                pixels = photo.convert("RGB").transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+                self.lp_texture = self.ctx.texture(pixels.size, 3, pixels.tobytes())
+                self.lp_texture.build_mipmaps()
+                self.lp_texture.use(location=2)
+
         # Create noise texture if shader needs it
         self.noise_texture = None
         if self.bg_shader.needs_noise_texture:
@@ -391,6 +404,17 @@ class VinylRenderer:
             self.bg_program,
             [(self.vbo, "2f", "in_position")],
         )
+
+        self.wall = None
+        self.history = []
+        self.last_time = None
+        if self.bg_shader.needs_previous_frame:
+            self.source_vao = self.ctx.vertex_array(
+                self.bg_programs["buffer"], [(self.vbo, "2f", "in_position")]
+            )
+            for _ in range(2):
+                signal = self.ctx.texture((768, 480), 4, dtype="f2")
+                self.history.append(self.ctx.framebuffer([signal]))
 
         # Bind noise texture if available and shader has the uniform
         if self.noise_texture is not None and "u_noise_texture" in self.bg_program:
@@ -406,6 +430,9 @@ class VinylRenderer:
             self.vinyl_program,
             [(self.vbo, "2f", "in_position")],
         )
+
+        self.vinyl_program["u_photo"].value = 2
+        self.vinyl_program["u_use_photo"].value = self.lp_texture is not None
 
         # Cache uniform locations for vinyl shader
         self._vinyl_u_time = self.vinyl_program["u_time"]
@@ -456,6 +483,59 @@ class VinylRenderer:
         texture.repeat_x = True
         texture.repeat_y = True
         return texture
+
+    def set_track_label(self, title: str, artist: str, rim: str) -> None:
+        if not isinstance(self.bg_shader, DsnkShader):
+            self.set_label_texture(create_label_texture(title, artist, track_name=rim))
+            return
+
+        # Dimensions are in 1024-unit label space, independent of video size.
+        ink = Image.new("RGBA", (1024, 1024))
+        draw = ImageDraw.Draw(ink)
+        black = (25, 9, 22, 255)
+        for radius, width in [(450, 5), (433, 2), (53, 3)]:
+            draw.ellipse((512-radius, 512-radius, 512+radius, 512+radius),
+                         outline=black, width=width)
+        with Image.open(self.bg_shader.label) as mark:
+            logo = mark.getchannel("A").resize((136, 202), Image.Resampling.LANCZOS)
+        ink.paste(black, (444, 100, 580, 302), logo)
+
+        def line(x, y, text, size, limit, condensed=False):
+            paths = FONT_PATHS_BOLD if condensed else [
+                "~/Library/Fonts/Montserrat-ExtraBold.ttf",
+                "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+                *FONT_PATHS_BOLD,
+            ]
+            font = _load_font(paths, size)
+            if font.getlength(text) > limit:
+                font = _load_font(paths, max(1, int(size*limit/font.getlength(text))))
+            draw.text((x, y), text, font=font, fill=black, anchor="mm")
+
+        line(512, 372, title.upper(), 114, 745, True)
+        line(244, 512, "STEREO", 45, 198, True)
+        line(780, 512, "SIDE A", 45, 192, True)
+        line(512, 712, "33 ⅓ RPM", 37, 270)
+        line(512, 779, "12-INCH SINGLE", 26, 306)
+
+        # Pressing ridges catch light on opposite sides. Ink and paper share
+        # the same fine grain, locked to the disc as it turns.
+        y, x = np.ogrid[-512:512, -512:512]
+        r = np.hypot(x, y)
+        relief = np.zeros_like(r)
+        for radius, width, depth in [(159, 4, 31), (168, 2, 14), (403, 4, 16),
+                                     (478, 6, 22), (503, 4, 30)]:
+            d = (r-radius)/width
+            relief += depth * d * np.exp(-.5*d*d)
+        relief *= (x+y)/np.maximum(1, r)
+        a = np.asarray(ink.getchannel("A"), dtype=np.float32)/255
+        relief += 12*(np.roll(a, (-2,-2), (0,1))-np.roll(a, (2,2), (0,1)))
+        relief += np.random.default_rng(33).normal(0, 6, r.shape)
+        paper = Image.new("RGBA", ink.size, "#ff409e")
+        paper.alpha_composite(ink)
+        rgb = np.asarray(paper.convert("RGB")) + relief[..., None]
+        self.set_label_texture(Image.fromarray(rgb.clip(0,255).astype("uint8")).convert("RGBA"))
+        self.label_texture.build_mipmaps()
+        self.label_texture.use(location=0)
 
     def set_label_texture(self, image: Image.Image) -> None:
         """Set the vinyl label texture from a PIL Image.
@@ -517,6 +597,25 @@ class VinylRenderer:
             kwargs["track_onsets"] = track_onsets
         if track_pitches is not None:
             kwargs["track_pitches"] = track_pitches
+        if self.history:
+            source = self.bg_programs["buffer"]
+            dt = time - self.last_time if self.last_time is not None else 0
+            reset = dt <= 0 or dt > .2
+            if reset:
+                self.history[0].clear(0, .5, .5, 1)
+            # Warm the loop after a seek so standalone previews are representative.
+            for i in range(7 if reset else 0, -1, -1):
+                self.history[1].use()
+                self.history[0].color_attachments[0].use(location=3)
+                self.bg_shader.set_uniforms(source, time-i/30, energy_low,
+                    energy_mid, energy_high, hue_offset, (self.width, self.height))
+                source["u_dt"].value = 1. if reset else dt*30
+                self.source_vao.render(moderngl.TRIANGLE_STRIP)
+                self.history.reverse()
+            self.last_time = time
+            self.fbo.use()
+            self.history[0].color_attachments[0].use(location=3)
+
         self.bg_shader.set_uniforms(
             self.bg_program,
             time,
@@ -529,6 +628,8 @@ class VinylRenderer:
             track_signals,
             **kwargs,
         )
+        if self.wall is not None:
+            self.wall.update(self.ctx, self.bg_program, time)
         self.bg_vao.render(moderngl.TRIANGLE_STRIP)
 
         # Render vinyl - only set dynamic uniform
@@ -541,6 +642,13 @@ class VinylRenderer:
 
     def release(self) -> None:
         """Release OpenGL resources."""
+        if self.wall is not None:
+            self.wall.release()
+        if self.history:
+            self.source_vao.release()
+            for target in self.history:
+                target.color_attachments[0].release()
+                target.release()
         self.fbo.release()
         self.fbo_texture.release()
         self.output_buffer.release()
@@ -551,6 +659,8 @@ class VinylRenderer:
             prog.release()
         self.vinyl_program.release()
         self.label_texture.release()
+        if self.lp_texture is not None:
+            self.lp_texture.release()
         if self.noise_texture is not None:
             self.noise_texture.release()
         self.ctx.release()
